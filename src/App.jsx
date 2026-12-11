@@ -7,7 +7,7 @@ import {
   Pencil, BarChart3, Map, Sprout, Heart,
   Sparkles,
 } from 'lucide-react';
-import { db, ready, googleLogin, isGoogleAccount } from './supabase';
+import { db, ready, googleLogin, isGoogleAccount, recoverAuthSession } from './supabase';
 import { worlds, sample } from './content';
 
 const navItems = [
@@ -113,41 +113,63 @@ export default function App() {
       setAuthLoading(false);
       return;
     }
+
     let mounted = true;
-    db.auth.getSession().then(async ({ data, error }) => {
-      if (!mounted) return;
-      if (error) setAuthError(error.message);
-      const current = data?.session || null;
-      if (current && !isGoogleAccount(current.user)) {
-        setAuthError('Arabic Quest hanya menerima akun Google. Silakan masuk menggunakan Google.');
-        await db.auth.signOut();
-        if (mounted) setSession(null);
-      } else {
-        setSession(current);
-      }
-      setAuthLoading(false);
-    }).catch((error) => {
-      if (!mounted) return;
-      setAuthError(error.message || 'Tidak dapat memeriksa sesi login.');
-      setAuthLoading(false);
-    });
+
+    // Subscribe first so a SIGNED_IN event cannot be missed while the initial
+    // session is being restored from the Google OAuth callback.
     const { data: { subscription } } = db.auth.onAuthStateChange((event, current) => {
-      if (current && !isGoogleAccount(current.user)) {
-        setSession(null);
-        setAuthError('Arabic Quest hanya menerima akun Google. Silakan masuk menggunakan Google.');
-        window.setTimeout(() => { void db.auth.signOut(); }, 0);
-      } else {
-        setSession(current);
-        if (current) setAuthError('');
+      if (!mounted) return;
+
+      if (current) {
+        if (!isGoogleAccount(current.user)) {
+          setSession(null);
+          setAuthError('Arabic Quest hanya menerima akun Google. Silakan masuk menggunakan Google.');
+          window.setTimeout(() => { void db.auth.signOut(); }, 0);
+        } else {
+          setSession(current);
+          setAuthError('');
+          setAuthLoading(false);
+        }
       }
-      setAuthLoading(false);
+
       if (event === 'SIGNED_OUT') {
+        setSession(null);
         setLeaderboardRows([]);
         setXp(0);
         setCoins(0);
         setDone(0);
+        setAuthLoading(false);
       }
     });
+
+    // Restore the session. If Supabase did not consume the OAuth URL hash,
+    // recoverAuthSession exchanges the returned access/refresh tokens safely.
+    recoverAuthSession().then(async ({ session: current, error }) => {
+      if (!mounted) return;
+      if (error) {
+        setAuthError(error.message || 'Tidak dapat memeriksa sesi login Google.');
+        setSession(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      if (current && !isGoogleAccount(current.user)) {
+        setAuthError('Arabic Quest hanya menerima akun Google. Silakan masuk menggunakan Google.');
+        setSession(null);
+        await db.auth.signOut();
+      } else {
+        setSession(current || null);
+        if (current) setAuthError('');
+      }
+      setAuthLoading(false);
+    }).catch((error) => {
+      if (!mounted) return;
+      setAuthError(error.message || 'Tidak dapat memulihkan sesi login Google.');
+      setSession(null);
+      setAuthLoading(false);
+    });
+
     return () => {
       mounted = false;
       subscription.unsubscribe();
